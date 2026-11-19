@@ -1,0 +1,151 @@
+name: Build and Deploy Production
+
+on:
+  push:
+    branches:
+      - main
+    # Commits que alteram SOMENTE documentacao/instrucoes de agentes nao geram build nem deploy
+    # (nada disso entra na imagem). Se o commit tocar qualquer outro arquivo, o workflow roda normalmente.
+    paths-ignore:
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - '**/docs/**'
+      - '.agents/**'
+      - '.claude/**'
+      - '.gitignore'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  VPS_PATH: ${{ vars.VPS_PROJECT_PATH || '/server/projetos/11promp-lab' }}
+
+jobs:
+  build:
+    name: Build and publish Docker image
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.names.outputs.image }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Nome da imagem em minusculas
+        id: names
+        run: echo "image=${REGISTRY}/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')-web" >> "$GITHUB_OUTPUT"
+
+
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile.web
+          push: true
+          # O deploy do CI puxa a tag do commit; `latest` serve ao script manual da VPS.
+          tags: |
+            ${{ steps.names.outputs.image }}:${{ github.sha }}
+            ${{ steps.names.outputs.image }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # Sem atestados: cada build vira uma unica versao no GHCR, o que permite
+          # a limpeza manter so a ultima sem apagar parte da imagem atual.
+          provenance: false
+          sbom: false
+
+  deploy:
+    name: Deploy to production VPS
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Enviar docker-compose para a VPS
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ vars.VPS_HOST }}
+          username: ${{ vars.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          source: "docker-compose.yaml"
+          target: ${{ env.VPS_PATH }}
+
+      - name: Deploy application
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_ACTOR: ${{ github.actor }}
+          IMAGE: ${{ needs.build.outputs.image }}
+          SHA: ${{ github.sha }}
+        with:
+          host: ${{ vars.VPS_HOST }}
+          username: ${{ vars.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          command_timeout: 15m
+          envs: GHCR_TOKEN,GHCR_ACTOR,IMAGE,SHA
+          script: |
+            set -e
+            cd ${{ env.VPS_PATH }}
+
+            # O token do GitHub vale so durante o job: login, pull e logout.
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+            trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+
+            echo "Baixando imagem do commit $SHA..."
+            docker pull "$IMAGE:$SHA"
+
+            # A tag local `deploy` e a que o compose usa (pull_policy: never):
+            # qualquer `docker compose up -d` manual recria com esta imagem, sem registry.
+            # Rollback: docker tag "$IMAGE:<sha-anterior>" "$IMAGE:deploy" && docker compose up -d
+            docker tag "$IMAGE:$SHA" "$IMAGE:deploy"
+            export GHCR_IMAGE="$IMAGE"
+
+            echo "Subindo site..."
+            docker compose up -d --wait --wait-timeout 120
+
+            echo "Removendo imagens antigas (mantem as 3 tags de commit mais recentes)..."
+            docker images "$IMAGE" --format '{{.CreatedAt}}\t{{.Tag}}' | awk -F'\t' '$2 != "deploy"' \
+              | sort -r | tail -n +4 | cut -f2 | xargs -r -I{} docker rmi "$IMAGE:{}" 2>/dev/null || true
+
+            docker compose ps
+            echo "Deploy concluido."
+
+  cleanup:
+    name: Limpar imagens antigas do GHCR
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Manter so a ultima versao da imagem
+        # O servidor nao acessa o registry (usa a tag local `deploy` e guarda as
+        # 3 ultimas localmente), entao versoes antigas no GHCR nao tem uso.
+        # Mantem 1: o GitHub nao permite apagar a ultima versao de um pacote de
+        # container, e o "Re-run" do job deploy precisa da imagem no registry.
+        # `gh api` em vez de actions/delete-package-versions (roda em Node 20, descontinuado).
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API: /users/${{ github.repository_owner }}/packages/container/${{ github.event.repository.name }}-web/versions
+        run: |
+          set -euo pipefail
+          antigas=$(gh api --paginate "$API" --jq '.[] | "\(.created_at) \(.id)"' | sort -r | tail -n +2 | cut -d' ' -f2)
+          if [ -z "$antigas" ]; then echo "Nada a remover."; exit 0; fi
+          for id in $antigas; do
+            echo "Removendo versao $id"
+            gh api -X DELETE "$API/$id"
+          done
+          echo "Versoes restantes: $(gh api --paginate "$API" --jq '.[].id' | wc -l)"

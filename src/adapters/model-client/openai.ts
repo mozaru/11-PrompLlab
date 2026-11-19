@@ -2,6 +2,7 @@ import { interpolatePlaceholders } from '../../lib/interpolatePlaceholders';
 import { backoff } from '../../lib/retry/backoff';
 import { safeEval } from '../../lib/safeEval';
 import type { AgentTool } from '../../types/chat';
+import { mcpCallTool, mcpGetPrompt, mcpInitialize } from '../mcp-discovery';
 
 type RoleMessage = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; name?: string, tool_call_id?:string };
 
@@ -114,6 +115,33 @@ export async function executeTool(params: OpenAIChatParams, tool: AgentTool, arg
         return typeof result === 'string' ? result : JSON.stringify(result);
       } catch (e) {
         return `[Erro na execução da função]: ${(e as Error).message}`;
+      }
+    }
+    case 'mcp-tool': {
+      try {
+          const server = tool.mcpserver;
+          if (!server) throw new Error(`mcpserver ausente em ${tool.name}`);
+          if (server.protocol !== 'json-rpc2' || server.type !== 'http')
+            throw new Error(`mcp-tool ainda não implementado para ${server.protocol}/${server.type}`);
+
+          const baseUrl = server.url || server.endpoint;
+          if (!baseUrl) throw new Error(`URL do MCP não informado`);
+
+          // initialize se não tem sessão
+          if (!server.session_id) {
+            const init = await mcpInitialize(baseUrl, null);
+            server.session_id = init.sessionId;
+          }
+
+          const isPrompt = (tool.method || '').toLowerCase().includes('prompt');
+          if (isPrompt) {
+            return await mcpGetPrompt(baseUrl, server.session_id, tool.name, args);
+          } else {
+            const result = await mcpCallTool(baseUrl, server.session_id, tool.name, args);
+            return typeof result === 'string' ? result : JSON.stringify(result);
+          }
+      } catch (e) {
+        return `[Erro na execução da mcp-tool]: ${(e as Error).message}`;
       }
     }
   }

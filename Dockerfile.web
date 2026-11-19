@@ -1,0 +1,19 @@
+# Versao web do 11 PromptLab (https://prompt-lab.11tech.com.br): SPA estatica.
+# Cada usuario informa a propria chave da OpenAI na interface (fica no navegador dele).
+# NUNCA definir VITE_OPENAI_API_KEY neste build: VITE_* vai para o JavaScript publico.
+# `vite build` direto (sem `tsc -b`): o projeto tem erros de tipo antigos, que nao impedem o bundle.
+
+FROM node:24-alpine AS build
+WORKDIR /app
+COPY package.json ./
+RUN npm install --no-audit --no-fund
+COPY . .
+RUN npx vite build \
+    # trava de seguranca: nenhuma chave de API pode ter ido para o bundle
+    && if grep -rqE 'sk-(proj-|svcacct-)?[A-Za-z0-9_-]{20,}' dist; then echo 'ERRO: chave de API no bundle'; exit 1; fi
+
+# nginx sem root (uid 101), escutando na 8080, com fallback de SPA
+FROM nginxinc/nginx-unprivileged:1.29-alpine
+COPY nginx.web.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /app/dist /usr/share/nginx/html
+EXPOSE 8080

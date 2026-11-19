@@ -11,9 +11,11 @@ export type ChatMessage = {
   include?: boolean; 
 };
 
+export type MethodType = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'OPTIONS' | 'HEAD';
+export type AgentMcpServerTool = { endpoint:string, session_id:string|null|undefined, protocol:'restapi' | 'json-rpc2', type:'http' | 'websocket' | 'stdio', url?:string, command?:string, args?:string[] };
 export type AgentTool = {
   id?: string;
-  type: 'regex' | 'prompt' | 'const' | 'restapi' | 'function' ;
+  type: 'regex' | 'prompt' | 'const' | 'restapi' | 'function' | 'mcp-tool' ;
   name: string;
   description: string;
   parameters: Record<string, any>;
@@ -38,7 +40,7 @@ export type AgentTool = {
   | {
       type:'restapi';
       endpoint:string;
-      method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'OPTIONS' | 'HEAD'; 
+      method: MethodType; 
       headers : Record<string,string>;
       strJsonBody : string;
     }
@@ -46,6 +48,11 @@ export type AgentTool = {
       type: 'function';
       functionName: string;
       functionCode: string;
+    }
+  | {
+      type:'mcp-tool';
+      method:string;
+      mcpserver: AgentMcpServerTool
     }
 );
      

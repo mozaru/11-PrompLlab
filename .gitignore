@@ -42,3 +42,12 @@ Thumbs.db
 # Coverage / Tests
 coverage/
 .nyc_output/
+
+# Segredos e estado local
+.vps_chave_ssh*
+.secrets*
+.chave*
+.claude/
+.agents/
+**/.venv/
+**/__pycache__/

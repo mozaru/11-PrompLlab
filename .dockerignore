@@ -1,0 +1,13 @@
+# Nada de .env no contexto: variaveis VITE_* sao embutidas no bundle publico
+# (VITE_OPENAI_API_KEY no build exporia a chave para qualquer visitante).
+.env
+.env.*
+!.env.example
+node_modules
+dist
+lab
+src-tauri/target
+.git
+.agents
+.claude
+.vps_chave_ssh*

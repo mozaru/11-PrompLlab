@@ -1,0 +1,25 @@
+# Versao web do 11 PromptLab — https://prompt-lab.11tech.com.br (SPA estatica)
+# A imagem (Dockerfile.web) e gerada no GitHub Actions e publicada no GHCR: ghcr.io/mozaru/11-prompllab-web.
+# Na VPS, o deploy baixa a tag do commit e a marca localmente como `deploy`;
+# o compose nunca acessa o registry (pull_policy: never). Sem banco e sem porta publicada.
+
+services:
+  web:
+    image: ${GHCR_IMAGE:-ghcr.io/mozaru/11-prompllab-web}:deploy
+    pull_policy: never
+    container_name: promptlab-web
+    restart: unless-stopped
+    networks:
+      - proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.prompt-lab.rule=Host(`prompt-lab.11tech.com.br`)"
+      - "traefik.http.routers.prompt-lab.entrypoints=websecure"
+      - "traefik.http.routers.prompt-lab.tls=true"
+      - "traefik.http.services.prompt-lab.loadbalancer.server.port=8080"
+
+networks:
+  proxy:
+    external: true
+    name: proxy   # rede do Traefik (/server/traefik)

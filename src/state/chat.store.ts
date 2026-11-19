@@ -2,12 +2,13 @@
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { nanoid } from 'nanoid';
-import type { ChatMessage, SendStatus } from '../types/chat';
+import type { AgentMcpServerTool, AgentTool, ChatMessage, MethodType, SendStatus } from '../types/chat';
 import { compileContext } from '../lib/context/compile';
 import { openaiChat, openaiChatWithAgent, type OpenAIChatParams } from '../adapters/model-client/openai';
 import { useSettings } from './settings.store';
 import { usePrompts } from './prompts.store';
 import { useAgentsStore } from './agents.store';
+import { useMCPStore } from './mcp.store';
 
 type ChatState = {
   messages: ChatMessage[];
@@ -60,6 +61,7 @@ export const useChat = create<ChatState>()(
       const baseUrl = settings.cfg.openai.base_url ?? 'https://api.openai.com';
       const model = settings.cfg.openai.model_default;
       const agents = useAgentsStore.getState().agents;
+      const mcps = useMCPStore.getState().mcps;
 
       if (!apiKey) {
         set((s:ChatState) => {
@@ -67,6 +69,29 @@ export const useChat = create<ChatState>()(
           s.lastError = 'API key ausente. Configure em Configurações Globais.';
         });
         return;
+      }
+
+      for(const m of mcps)
+      {
+        const srv:AgentMcpServerTool = { 
+              endpoint:m.base_url, 
+              session_id:null, 
+              protocol:m.protocol!.protocol, 
+              type:m.protocol!.type,
+              url:m.protocol!.type=="http" || m.protocol!.type=="websocket" ?m.protocol!.url : undefined, 
+              command:m.protocol!.type=="stdio"?m.protocol!.command : undefined, 
+              args:m.protocol!.type=="stdio"?m.protocol!.args : undefined
+        }  
+        for(const t of m.tools)
+          agents.push({
+            id:t.id,
+            name: t.name,
+            description: t.description!,
+            type : 'mcp-tool',
+            parameters: t.parameters,
+            method:t.name,
+            mcpserver: srv,
+        })
       }
 
       set((s:ChatState) => { s.status = 'sending'; s.lastError = undefined; });
